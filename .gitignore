@@ -1,0 +1,9 @@
+*.class
+*.jar
+*.apk
+*.dex
+.gradle/
+build/
+.idea/
+*.iml
+.DS_Store
