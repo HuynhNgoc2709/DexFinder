@@ -1385,6 +1385,7 @@ public final class DexFinder implements Closeable {
                 || needLiterals || !q.requiredTypes.isEmpty()
                 || !q.createdInstances.isEmpty() || !q.castTargets.isEmpty() || !q.instanceOfTargets.isEmpty()
                 || !q.caughtExceptions.isEmpty() || !q.switchKeys.isEmpty()
+                || !q.nearConds.isEmpty()
                 || q.opcodeSeq != null || q.opcodeOrder != null;
 
         if (!needCode) return true;
@@ -1405,6 +1406,11 @@ public final class DexFinder implements Closeable {
 
         if (q.opcodeSeq != null && !dex.matchOpcodeSubsequence(insns, q.opcodeSeq, true)) return false;
         if (q.opcodeOrder != null && !dex.matchOpcodeSubsequence(insns, q.opcodeOrder, false)) return false;
+        if (!q.nearConds.isEmpty()) {
+            for (int i = 0; i < q.nearConds.size(); i++) {
+                if (!dex.matchesNearCond(insns, q.nearConds.get(i))) return false;
+            }
+        }
 
         boolean needTraits = needStrings || needCalls || !q.invokesOrder.isEmpty()
                 || !q.readFields.isEmpty() || !q.writtenFields.isEmpty()
@@ -1715,6 +1721,282 @@ public final class DexFinder implements Closeable {
         if ("F".equals(descriptor)) return "float";
         if ("D".equals(descriptor)) return "double";
         return descriptor;
+    }
+
+    // =========================================================================
+    // Dalvik Opcode Name Lookup (Smali Mnemonic <-> Opcode Byte)
+    // =========================================================================
+
+    private static final String[] OPCODE_NAMES = new String[256];
+    private static final Map<String, Integer> NAME_TO_OPCODE = new HashMap<String, Integer>(512);
+
+    static {
+        regOp(0x00, "nop");
+        regOp(0x01, "move");
+        regOp(0x02, "move/from16");
+        regOp(0x03, "move/16");
+        regOp(0x04, "move-wide");
+        regOp(0x05, "move-wide/from16");
+        regOp(0x06, "move-wide/16");
+        regOp(0x07, "move-object");
+        regOp(0x08, "move-object/from16");
+        regOp(0x09, "move-object/16");
+        regOp(0x0a, "move-result");
+        regOp(0x0b, "move-result-wide");
+        regOp(0x0c, "move-result-object");
+        regOp(0x0d, "move-exception");
+        regOp(0x0e, "return-void");
+        regOp(0x0f, "return");
+        regOp(0x10, "return-wide");
+        regOp(0x11, "return-object");
+        regOp(0x12, "const/4");
+        regOp(0x13, "const/16");
+        regOp(0x14, "const");
+        regOp(0x15, "const/high16");
+        regOp(0x16, "const-wide/16");
+        regOp(0x17, "const-wide/32");
+        regOp(0x18, "const-wide");
+        regOp(0x19, "const-wide/high16");
+        regOp(0x1a, "const-string");
+        regOp(0x1b, "const-string/jumbo");
+        regOp(0x1c, "const-class");
+        regOp(0x1d, "monitor-enter");
+        regOp(0x1e, "monitor-exit");
+        regOp(0x1f, "check-cast");
+        regOp(0x20, "instance-of");
+        regOp(0x21, "array-length");
+        regOp(0x22, "new-instance");
+        regOp(0x23, "new-array");
+        regOp(0x24, "filled-new-array");
+        regOp(0x25, "filled-new-array/range");
+        regOp(0x26, "fill-array-data");
+        regOp(0x27, "throw");
+        regOp(0x28, "goto");
+        regOp(0x29, "goto/16");
+        regOp(0x2a, "goto/32");
+        regOp(0x2b, "packed-switch");
+        regOp(0x2c, "sparse-switch");
+        regOp(0x2d, "cmpl-float");
+        regOp(0x2e, "cmpg-float");
+        regOp(0x2f, "cmpl-double");
+        regOp(0x30, "cmpg-double");
+        regOp(0x31, "cmp-long");
+        regOp(0x32, "if-eq");
+        regOp(0x33, "if-ne");
+        regOp(0x34, "if-lt");
+        regOp(0x35, "if-ge");
+        regOp(0x36, "if-gt");
+        regOp(0x37, "if-le");
+        regOp(0x38, "if-eqz");
+        regOp(0x39, "if-nez");
+        regOp(0x3a, "if-ltz");
+        regOp(0x3b, "if-gez");
+        regOp(0x3c, "if-gtz");
+        regOp(0x3d, "if-lez");
+        regOp(0x44, "aget");
+        regOp(0x45, "aget-wide");
+        regOp(0x46, "aget-object");
+        regOp(0x47, "aget-boolean");
+        regOp(0x48, "aget-byte");
+        regOp(0x49, "aget-char");
+        regOp(0x4a, "aget-short");
+        regOp(0x4b, "aput");
+        regOp(0x4c, "aput-wide");
+        regOp(0x4d, "aput-object");
+        regOp(0x4e, "aput-boolean");
+        regOp(0x4f, "aput-byte");
+        regOp(0x50, "aput-char");
+        regOp(0x51, "aput-short");
+        regOp(0x52, "iget");
+        regOp(0x53, "iget-wide");
+        regOp(0x54, "iget-object");
+        regOp(0x55, "iget-boolean");
+        regOp(0x56, "iget-byte");
+        regOp(0x57, "iget-char");
+        regOp(0x58, "iget-short");
+        regOp(0x59, "iput");
+        regOp(0x5a, "iput-wide");
+        regOp(0x5b, "iput-object");
+        regOp(0x5c, "iput-boolean");
+        regOp(0x5d, "iput-byte");
+        regOp(0x5e, "iput-char");
+        regOp(0x5f, "iput-short");
+        regOp(0x60, "sget");
+        regOp(0x61, "sget-wide");
+        regOp(0x62, "sget-object");
+        regOp(0x63, "sget-boolean");
+        regOp(0x64, "sget-byte");
+        regOp(0x65, "sget-char");
+        regOp(0x66, "sget-short");
+        regOp(0x67, "sput");
+        regOp(0x68, "sput-wide");
+        regOp(0x69, "sput-object");
+        regOp(0x6a, "sput-boolean");
+        regOp(0x6b, "sput-byte");
+        regOp(0x6c, "sput-char");
+        regOp(0x6d, "sput-short");
+        regOp(0x6e, "invoke-virtual");
+        regOp(0x6f, "invoke-super");
+        regOp(0x70, "invoke-direct");
+        regOp(0x71, "invoke-static");
+        regOp(0x72, "invoke-interface");
+        regOp(0x74, "invoke-virtual/range");
+        regOp(0x75, "invoke-super/range");
+        regOp(0x76, "invoke-direct/range");
+        regOp(0x77, "invoke-static/range");
+        regOp(0x78, "invoke-interface/range");
+        regOp(0x7b, "neg-int");
+        regOp(0x7c, "not-int");
+        regOp(0x7d, "neg-long");
+        regOp(0x7e, "not-long");
+        regOp(0x7f, "neg-float");
+        regOp(0x80, "neg-double");
+        regOp(0x81, "int-to-long");
+        regOp(0x82, "int-to-float");
+        regOp(0x83, "int-to-double");
+        regOp(0x84, "long-to-int");
+        regOp(0x85, "long-to-float");
+        regOp(0x86, "long-to-double");
+        regOp(0x87, "float-to-int");
+        regOp(0x88, "float-to-long");
+        regOp(0x89, "float-to-double");
+        regOp(0x8a, "double-to-int");
+        regOp(0x8b, "double-to-long");
+        regOp(0x8c, "double-to-float");
+        regOp(0x8d, "int-to-byte");
+        regOp(0x8e, "int-to-char");
+        regOp(0x8f, "int-to-short");
+        regOp(0x90, "add-int");
+        regOp(0x91, "sub-int");
+        regOp(0x92, "mul-int");
+        regOp(0x93, "div-int");
+        regOp(0x94, "rem-int");
+        regOp(0x95, "and-int");
+        regOp(0x96, "or-int");
+        regOp(0x97, "xor-int");
+        regOp(0x98, "shl-int");
+        regOp(0x99, "shr-int");
+        regOp(0x9a, "ushr-int");
+        regOp(0x9b, "add-long");
+        regOp(0x9c, "sub-long");
+        regOp(0x9d, "mul-long");
+        regOp(0x9e, "div-long");
+        regOp(0x9f, "rem-long");
+        regOp(0xa0, "and-long");
+        regOp(0xa1, "or-long");
+        regOp(0xa2, "xor-long");
+        regOp(0xa3, "shl-long");
+        regOp(0xa4, "shr-long");
+        regOp(0xa5, "ushr-long");
+        regOp(0xa6, "add-float");
+        regOp(0xa7, "sub-float");
+        regOp(0xa8, "mul-float");
+        regOp(0xa9, "div-float");
+        regOp(0xaa, "rem-float");
+        regOp(0xab, "add-double");
+        regOp(0xac, "sub-double");
+        regOp(0xad, "mul-double");
+        regOp(0xae, "div-double");
+        regOp(0xaf, "rem-double");
+        regOp(0xb0, "add-int/2addr");
+        regOp(0xb1, "sub-int/2addr");
+        regOp(0xb2, "mul-int/2addr");
+        regOp(0xb3, "div-int/2addr");
+        regOp(0xb4, "rem-int/2addr");
+        regOp(0xb5, "and-int/2addr");
+        regOp(0xb6, "or-int/2addr");
+        regOp(0xb7, "xor-int/2addr");
+        regOp(0xb8, "shl-int/2addr");
+        regOp(0xb9, "shr-int/2addr");
+        regOp(0xba, "ushr-int/2addr");
+        regOp(0xbb, "add-long/2addr");
+        regOp(0xbc, "sub-long/2addr");
+        regOp(0xbd, "mul-long/2addr");
+        regOp(0xbe, "div-long/2addr");
+        regOp(0xbf, "rem-long/2addr");
+        regOp(0xc0, "and-long/2addr");
+        regOp(0xc1, "or-long/2addr");
+        regOp(0xc2, "xor-long/2addr");
+        regOp(0xc3, "shl-long/2addr");
+        regOp(0xc4, "shr-long/2addr");
+        regOp(0xc5, "ushr-long/2addr");
+        regOp(0xc6, "add-float/2addr");
+        regOp(0xc7, "sub-float/2addr");
+        regOp(0xc8, "mul-float/2addr");
+        regOp(0xc9, "div-float/2addr");
+        regOp(0xca, "rem-float/2addr");
+        regOp(0xcb, "add-double/2addr");
+        regOp(0xcc, "sub-double/2addr");
+        regOp(0xcd, "mul-double/2addr");
+        regOp(0xce, "div-double/2addr");
+        regOp(0xcf, "rem-double/2addr");
+        regOp(0xd0, "add-int/lit16");
+        regOp(0xd1, "rsub-int");
+        regOp(0xd2, "mul-int/lit16");
+        regOp(0xd3, "div-int/lit16");
+        regOp(0xd4, "rem-int/lit16");
+        regOp(0xd5, "and-int/lit16");
+        regOp(0xd6, "or-int/lit16");
+        regOp(0xd7, "xor-int/lit16");
+        regOp(0xd8, "add-int/lit8");
+        regOp(0xd9, "rsub-int/lit8");
+        regOp(0xda, "mul-int/lit8");
+        regOp(0xdb, "div-int/lit8");
+        regOp(0xdc, "rem-int/lit8");
+        regOp(0xdd, "and-int/lit8");
+        regOp(0xde, "or-int/lit8");
+        regOp(0xdf, "xor-int/lit8");
+        regOp(0xe0, "shl-int/lit8");
+        regOp(0xe1, "shr-int/lit8");
+        regOp(0xe2, "ushr-int/lit8");
+        regOp(0xfa, "invoke-polymorphic");
+        regOp(0xfb, "invoke-polymorphic/range");
+        regOp(0xfc, "invoke-custom");
+        regOp(0xfd, "invoke-custom/range");
+        regOp(0xfe, "const-method-handle");
+        regOp(0xff, "const-method-type");
+    }
+
+    private static void regOp(int code, String name) {
+        OPCODE_NAMES[code] = name;
+        NAME_TO_OPCODE.put(name, Integer.valueOf(code));
+    }
+
+    /**
+     * Converts a Smali mnemonic (e.g. {@code "const-string"}, {@code "invoke-virtual"}, {@code "move-result"})
+     * or wildcard ({@code "*"}, {@code "?"}, {@code "any"}) into its Dalvik opcode byte ({@code 0x00..0xff})
+     * or {@link #ANY_OPCODE} ({@code -1}).
+     */
+    public static int opcodeOf(String smaliName) {
+        if (smaliName == null) {
+            throw new IllegalArgumentException("Opcode name must not be null");
+        }
+        String s = smaliName.trim().toLowerCase();
+        if ("*".equals(s) || "?".equals(s) || "any".equals(s)) {
+            return ANY_OPCODE;
+        }
+        Integer code = NAME_TO_OPCODE.get(s);
+        if (code == null) {
+            throw new IllegalArgumentException("Unknown Dalvik/Smali opcode: " + smaliName);
+        }
+        return code.intValue();
+    }
+
+    /** Converts a Dalvik opcode byte ({@code 0x00..0xff}) into its Smali mnemonic name. */
+    public static String opcodeName(int opcode) {
+        if (opcode == ANY_OPCODE) return "*";
+        if (opcode >= 0 && opcode < 256 && OPCODE_NAMES[opcode] != null) {
+            return OPCODE_NAMES[opcode];
+        }
+        return "0x" + Integer.toHexString(opcode & 0xff);
+    }
+
+    private static int[] parseOpcodeNames(String[] names) {
+        int[] out = new int[names.length];
+        for (int i = 0; i < names.length; i++) {
+            out[i] = opcodeOf(names[i]);
+        }
+        return out;
     }
 
     // =========================================================================
@@ -2034,6 +2316,7 @@ public final class DexFinder implements Closeable {
         final List<AnnValueCond> annotationValues = new ArrayList<AnnValueCond>();
         final List<String> requiredParamAnnotations = new ArrayList<String>();
         String genericSigContains;
+        final List<NearCond> nearConds = new ArrayList<NearCond>();
 
         public MethodQuery inClass(String classNameOrDesc) {
             this.inClassDesc = toDescriptor(classNameOrDesc);
@@ -2226,15 +2509,73 @@ public final class DexFinder implements Closeable {
             return this;
         }
 
-        /** Contiguous Dalvik opcode subsequence match; use {@link #ANY_OPCODE} (-1) as wildcard. */
         public MethodQuery opcodes(int... sequence) {
             this.opcodeSeq = sequence;
             return this;
         }
 
-        /** Non-contiguous ordered Dalvik opcode match; use {@link #ANY_OPCODE} (-1) as wildcard. */
+        /**
+         * Matches a contiguous Smali instruction sequence by mnemonic names, supporting {@code "*"} or {@code "?"}
+         * as single-instruction wildcards. Example: {@code opcodes("const-string", "*", "invoke-virtual", "move-result")}.
+         */
+        public MethodQuery opcodes(String... smaliNames) {
+            this.opcodeSeq = parseOpcodeNames(smaliNames);
+            return this;
+        }
+
         public MethodQuery hasOpcodesInOrder(int... sequence) {
             this.opcodeOrder = sequence;
+            return this;
+        }
+
+        /**
+         * Matches Smali instructions appearing in order (non-contiguous) by mnemonic names.
+         * Example: {@code hasOpcodesInOrder("const-string", "invoke-virtual", "move-result")}.
+         */
+        public MethodQuery hasOpcodesInOrder(String... smaliNames) {
+            this.opcodeOrder = parseOpcodeNames(smaliNames);
+            return this;
+        }
+
+        /**
+         * Matches when a {@code const-string} loading exact string {@code str} is followed within
+         * {@code 1..maxInstructionGap} instructions by an {@code invoke-*} matching {@code callTarget}.
+         * Example: {@code hasStringNearCall("helo", "equals", 5)}.
+         */
+        public MethodQuery hasStringNearCall(String str, String callTarget, int maxInstructionGap) {
+            this.nearConds.add(new NearCond(NearCond.KIND_STR_BEFORE_CALL, str, false, 0L, callTarget, maxInstructionGap));
+            return this;
+        }
+
+        /** Convenience overload of {@link #hasStringNearCall(String, String, int)} with default gap of 6 instructions. */
+        public MethodQuery hasStringNearCall(String str, String callTarget) {
+            return hasStringNearCall(str, callTarget, 6);
+        }
+
+        /**
+         * Same as {@link #hasStringNearCall(String, String, int)} but matches any string containing {@code substring}.
+         */
+        public MethodQuery hasStringContainsNearCall(String substring, String callTarget, int maxInstructionGap) {
+            this.nearConds.add(new NearCond(NearCond.KIND_STR_BEFORE_CALL, substring, true, 0L, callTarget, maxInstructionGap));
+            return this;
+        }
+
+        /**
+         * Matches when an {@code invoke-*} matching {@code callTarget} is followed within
+         * {@code 1..maxInstructionGap} instructions by a {@code const-string} loading {@code str}.
+         */
+        public MethodQuery hasCallNearString(String callTarget, String str, int maxInstructionGap) {
+            this.nearConds.add(new NearCond(NearCond.KIND_CALL_BEFORE_STR, str, false, 0L, callTarget, maxInstructionGap));
+            return this;
+        }
+
+        /**
+         * Matches when a {@code const*} loading {@code literal} (e.g. a number or resource ID) is followed within
+         * {@code 1..maxInstructionGap} instructions by an {@code invoke-*} matching {@code callTarget}.
+         * Example: {@code hasLiteralNearCall(0x7f080012, "findViewById", 4)}.
+         */
+        public MethodQuery hasLiteralNearCall(long literal, String callTarget, int maxInstructionGap) {
+            this.nearConds.add(new NearCond(NearCond.KIND_LIT_BEFORE_CALL, null, false, literal, callTarget, maxInstructionGap));
             return this;
         }
 
@@ -2578,6 +2919,28 @@ public final class DexFinder implements Closeable {
             this.key = key;
             this.expected = expected;
             this.contains = contains;
+        }
+    }
+
+    private static final class NearCond {
+        static final int KIND_STR_BEFORE_CALL = 1;
+        static final int KIND_CALL_BEFORE_STR = 2;
+        static final int KIND_LIT_BEFORE_CALL = 3;
+
+        final int kind;
+        final String text;
+        final boolean substring;
+        final long literal;
+        final String callTarget;
+        final int maxGap;
+
+        NearCond(int kind, String text, boolean substring, long literal, String callTarget, int maxGap) {
+            this.kind = kind;
+            this.text = text;
+            this.substring = substring;
+            this.literal = literal;
+            this.callTarget = callTarget;
+            this.maxGap = Math.max(1, maxGap);
         }
     }
 
@@ -3797,6 +4160,76 @@ public final class DexFinder implements Closeable {
                     }
                 }
             }
+        }
+
+        boolean matchesNearCond(List<Integer> insns, NearCond cond) {
+            int n = insns.size();
+            for (int i = 0; i < n; i++) {
+                int p = insns.get(i);
+                int op = u1(p);
+                if (cond.kind == NearCond.KIND_STR_BEFORE_CALL) {
+                    String s = readConstStringAt(p, op);
+                    if (s == null) continue;
+                    boolean hit = cond.substring ? s.contains(cond.text) : cond.text.equals(s);
+                    if (!hit) continue;
+                    int end = Math.min(n - 1, i + cond.maxGap);
+                    for (int j = i + 1; j <= end; j++) {
+                        int pj = insns.get(j);
+                        int opj = u1(pj);
+                        if ((opj >= 0x6e && opj <= 0x72) || (opj >= 0x74 && opj <= 0x78)) {
+                            if (singleCallMatches(methodFullSig(u2(pj + 2)), cond.callTarget)) {
+                                return true;
+                            }
+                        }
+                    }
+                } else if (cond.kind == NearCond.KIND_CALL_BEFORE_STR) {
+                    if (!((op >= 0x6e && op <= 0x72) || (op >= 0x74 && op <= 0x78))) continue;
+                    if (!singleCallMatches(methodFullSig(u2(p + 2)), cond.callTarget)) continue;
+                    int end = Math.min(n - 1, i + cond.maxGap);
+                    for (int j = i + 1; j <= end; j++) {
+                        int pj = insns.get(j);
+                        String s = readConstStringAt(pj, u1(pj));
+                        if (s != null && (cond.substring ? s.contains(cond.text) : cond.text.equals(s))) {
+                            return true;
+                        }
+                    }
+                } else if (cond.kind == NearCond.KIND_LIT_BEFORE_CALL) {
+                    Long lit = readConstLiteralAt(p, op);
+                    if (lit == null || lit.longValue() != cond.literal) continue;
+                    int end = Math.min(n - 1, i + cond.maxGap);
+                    for (int j = i + 1; j <= end; j++) {
+                        int pj = insns.get(j);
+                        int opj = u1(pj);
+                        if ((opj >= 0x6e && opj <= 0x72) || (opj >= 0x74 && opj <= 0x78)) {
+                            if (singleCallMatches(methodFullSig(u2(pj + 2)), cond.callTarget)) {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+            return false;
+        }
+
+        private String readConstStringAt(int p, int op) {
+            if (op == 0x1a) return string(u2(p + 2));
+            if (op == 0x1b) return string(u4(p + 2));
+            return null;
+        }
+
+        private Long readConstLiteralAt(int p, int op) {
+            if (op == 0x12) {
+                int raw = (u1(p + 1) >> 4) & 0x0f;
+                return Long.valueOf((raw >= 8) ? (raw - 16) : raw);
+            }
+            if (op == 0x13) return Long.valueOf(s2(p + 2));
+            if (op == 0x14) return Long.valueOf(u4(p + 2));
+            if (op == 0x15) return Long.valueOf(s2(p + 2) << 16);
+            if (op == 0x16) return Long.valueOf(s2(p + 2));
+            if (op == 0x17) return Long.valueOf(u4(p + 2));
+            if (op == 0x18) return Long.valueOf(u8(p + 2));
+            if (op == 0x19) return Long.valueOf(((long) s2(p + 2)) << 48);
+            return null;
         }
 
         int countMethodCalls(List<Integer> insns, String target) {

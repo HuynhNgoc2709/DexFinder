@@ -140,8 +140,12 @@ Khởi tạo qua `DexFinder.methodQuery()`, chạy bằng `finder.findMethod(que
 | | `checksInstanceOf(types...)` | Có lệnh `instance-of` kiểm tra kiểu chỉ định |
 | | `catchesException(exTypes...)` | Bảng `try-catch` có bắt loại Exception chỉ định |
 | | `hasSwitchKeys(keys...)` | Có lệnh `packed-switch` hoặc `sparse-switch` chứa các nhánh `case` này |
-| | `opcodes(int...)` | Khớp chuỗi opcode **liền kề** (dùng `DexFinder.ANY_OPCODE` làm wildcard) |
-| | `hasOpcodesInOrder(int...)` | Khớp chuỗi opcode **đúng thứ tự** (không cần liền kề) |
+| | `opcodes(String...)` / `opcodes(int...)` | Khớp chuỗi lệnh Smali **liền kề** bằng tên chữ (ví dụ `"const-string"`, `"*"`, `"invoke-virtual"`, `"move-result"`) hoặc mã hex |
+| | `hasOpcodesInOrder(String...)` / `hasOpcodesInOrder(int...)` | Khớp chuỗi lệnh Smali **đúng thứ tự** (không cần đứng sát nhau) |
+| **Gần nhau (Proximity)** | `hasStringNearCall(str, call[, maxGap])` | Tìm `const-string` mang đúng chuỗi `str` và trong vòng `1..maxGap` lệnh ngay sau đó (mặc định `6`) có gọi `call` |
+| | `hasStringContainsNearCall(sub, call, maxGap)` | Giống trên nhưng khớp chuỗi con `sub` |
+| | `hasCallNearString(call, str, maxGap)` | Tìm lời gọi `call` và ngay sau đó trong vòng `maxGap` lệnh có `const-string` mang chuỗi `str` |
+| | `hasLiteralNearCall(lit, call, maxGap)` | Tìm hằng số / Resource ID `lit` và ngay sau đó trong vòng `maxGap` lệnh có gọi `call` (ví dụ `findViewById`) |
 | **Annotation & Generics** | `hasAnnotation(anns...)` | Method có annotation chỉ định |
 | | `hasAnnotationValue(ann, key, val)` / `hasAnnotationValueContains(...)` | Khớp giá trị bên trong annotation (ví dụ `@GET("/api/login")`) |
 | | `hasParamAnnotation(anns...)` | Tham số của method có gắn annotation chỉ định |
@@ -165,7 +169,48 @@ DexFinder.MethodMatch loginMethod = finder.findMethod(
         .catchesException("org.json.JSONException")
         .invokesOrder("put", "toString")
         .hasSwitchKeys(100, 200)
-        .opcodes(0x6e, DexFinder.ANY_OPCODE, 0x0a) // invoke-virtual, ?, move-result
+        // Gõ thẳng tên lệnh Smali (không cần nhớ mã 0x), dùng "*" cho 1 lệnh bất kỳ
+        .opcodes("const-string", "*", "invoke-virtual", "move-result")
+        // Hoặc kiểm tra chặt: chuỗi "helo" đứng cách lời gọi "equals" tối đa 5 lệnh
+        .hasStringNearCall("helo", "equals", 5)
+);
+```
+
+### Ví dụ so sánh `opcodes`, `hasOpcodesInOrder` và `hasStringNearCall`
+
+```java
+// 1. Khớp chặt nhất: đúng const-string "helo" và phía dưới trong vòng 5 lệnh có gọi String.equals
+DexFinder.MethodMatch m1 = finder.findMethod(
+    DexFinder.methodQuery()
+        .hasStringNearCall("helo", "Ljava/lang/String;->equals", 5)
+);
+
+// 2. Khớp 3 dòng Smali đứng sát nhau bằng tên chữ (không cần nhớ mã 0x1a / 0x6e / 0x0a)
+DexFinder.MethodMatch m2 = finder.findMethod(
+    DexFinder.methodQuery()
+        .hasString("helo")
+        .opcodes("const-string", "invoke-virtual", "move-result")
+);
+
+// 3. Khớp khi giữa const-string và invoke-virtual có xen đúng 1 lệnh bất kỳ ("*" hoặc "?")
+DexFinder.MethodMatch m3 = finder.findMethod(
+    DexFinder.methodQuery()
+        .hasString("helo")
+        .opcodes("const-string", "*", "invoke-virtual", "move-result")
+);
+
+// 4. Khớp đúng thứ tự từ trên xuống dưới (ở giữa có bao nhiêu lệnh cũng được)
+DexFinder.MethodMatch m4 = finder.findMethod(
+    DexFinder.methodQuery()
+        .hasString("helo")
+        .hasOpcodesInOrder("const-string", "invoke-virtual", "move-result")
+);
+
+// 5. Tìm method truyền Resource ID vào findViewById trong vòng 4 lệnh
+int btnId = finder.getResourceId("id", "btn_login");
+DexFinder.MethodMatch m5 = finder.findMethod(
+    DexFinder.methodQuery()
+        .hasLiteralNearCall(btnId, "findViewById", 4)
 );
 ```
 
@@ -367,7 +412,8 @@ if (m != null) {
 
 ## 9. Hằng số hỗ trợ sẵn
 
-- **Wildcard Opcode**: `DexFinder.ANY_OPCODE` (`-1`)
+- **Wildcard Opcode**: `DexFinder.ANY_OPCODE` (`-1`) hoặc chuỗi `"*"` / `"?"` / `"any"` khi dùng tên Smali.
+- **Chuyển đổi Opcode**: `DexFinder.opcodeOf("const-string")` -> `0x1a`, `DexFinder.opcodeName(0x1a)` -> `"const-string"`.
 - **Access Flags**: `ACC_PUBLIC`, `ACC_PRIVATE`, `ACC_PROTECTED`, `ACC_STATIC`, `ACC_FINAL`, `ACC_SYNCHRONIZED`, `ACC_BRIDGE`, `ACC_VARARGS`, `ACC_NATIVE`, `ACC_INTERFACE`, `ACC_ABSTRACT`, `ACC_STRICT`, `ACC_SYNTHETIC`, `ACC_ANNOTATION`, `ACC_ENUM`, `ACC_CONSTRUCTOR`, `ACC_DECLARED_SYNCHRONIZED`.
 - **Một số Dalvik Opcode thường dùng với `opcodes(...)`**:
   - `0x0a` `move-result`, `0x0c` `move-result-object`, `0x0e` `return-void`, `0x0f` `return`, `0x11` `return-object`
